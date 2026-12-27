@@ -9,19 +9,27 @@
 <body>
 <div class="page">
   <a class="back" href="index.html">Zurück zur AR-Ansicht</a>
-  <h1>Unsichtbar</h1>
+  <h1><img src="zeichnungen/titel.png" alt="Unsichtbar"><img class="strich" src="zeichnungen/strich2.png" alt=""></h1>
   <p class="lead">Alle drei Stationen ohne Kamera.</p>
-
-  <h3>Station 01 · Lithium</h3>
-  <video class="preview" src="videos/01-lithium.mp4#t=4" controls muted playsinline preload="metadata"></video>
-
-  <h3>Station 02 · Fast Fashion</h3>
-  <video class="preview" src="videos/02-fashion.mp4#t=4" controls muted playsinline preload="metadata"></video>
-
-  <h3>Station 03 · Kakao &amp; Kaffee</h3>
-  <video class="preview" src="videos/03-kakao.mp4#t=4" controls muted playsinline preload="metadata"></video>
-
+  <div id="stationen"></div>
   <p class="small"><a href="quellen.html">Quellen</a></p>
 </div>
+<script src="inhalte.js"></script>
+<script>
+  // Zeichnung und Fakten kommen aus inhalte.js, gleich wie in der AR
+  for (const st of STATIONS) {
+    const s = document.createElement('section');
+    s.innerHTML = `<h3><img src="zeichnungen/${st.titleImg}.png" alt=""></h3><img class="bild" src="zeichnungen/${st.nr}-bild.jpg" loading="lazy" width="1240" height="1754"><ul></ul>`;
+    s.querySelector('h3 img').alt = st.title;
+    s.querySelector('.bild').alt = 'Zeichnung: ' + st.question;
+    for (const f of st.facts) {
+      const li = document.createElement('li'), b = document.createElement('b');
+      b.textContent = f.big + ' ';
+      li.append(b, f.text + ' ' + f.more);
+      s.querySelector('ul').append(li);
+    }
+    document.getElementById('stationen').append(s);
+  }
+</script>
 </body>
 </html>

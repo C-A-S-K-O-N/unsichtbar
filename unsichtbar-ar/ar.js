@@ -1,12 +1,10 @@
-/* Unsichtbar · AR-Effekte
-   Baut pro Station: Scan-Effekt, Video, gezeichnete Karten mit Pfeilen, 3D-Objekt und Partikel.
-   Texte, Positionen und Zeiten stehen in index.html unter "Einstellungen". */
+/* Unsichtbar · AR
+   Pro Station: Papier breitet sich über dem Plakat aus, die Zeichnung zeichnet sich Strich für Strich,
+   die Farbe läuft hinein, dann erscheinen Zahlen mit Pfeilen. Antippen kreist eine Zahl ein und zeigt die Notiz.
+   Texte und Positionen stehen in inhalte.js, Zeiten in index.html unter "Einstellungen". */
 (() => {
 const T = AFRAME.THREE;
 const DEMO = new URLSearchParams(location.search).has('demo');
-const COL = { paper: '#f6f4ef', ink: '#141414', grey: '#78766f', line: '#d7d4cd', acc: '#be3c28' };
-const FONT = 'Inter, -apple-system, "Helvetica Neue", Roboto, Arial, sans-serif';
-const POSTER_H = 1.4145;
 
 // ---------- Kleine Animations-Engine ----------
 const EASE = {
@@ -116,475 +114,68 @@ AFRAME.registerComponent('follow-anchor', {
   }
 });
 
-// ---------- Zeichnen auf Canvas ----------
-function canvasTex(w, h) {
-  const cv = document.createElement('canvas');
-  cv.width = w; cv.height = h;
-  const tex = new T.CanvasTexture(cv);
-  tex.colorSpace = T.SRGBColorSpace;
-  tex.anisotropy = 4;
-  // seed: jede Fläche wackelt anders, aber bei jedem Neuzeichnen gleich
-  return { cv, ctx: cv.getContext('2d'), tex, w, h, seed: Math.floor(Math.random() * 1e9) };
-}
-
-// ---------- Skizzen-Look: Linien wie von Hand gezeichnet ----------
-// Zufall mit festem Startwert, damit die Striche beim Neuzeichnen nicht springen
-let rnd = Math.random;
-function seedRnd(seed) {
-  let a = seed >>> 0;
-  rnd = () => { a = (a + 0x6D2B79F5) >>> 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
-}
-const jit = a => (rnd() * 2 - 1) * a;
-// Ein Strich mit leichtem Bogen, zweimal gezogen wie mit einem Stift
-function sketchLine(ctx, x1, y1, x2, y2, amp = 2.5) {
-  for (let pass = 0; pass < 2; pass++) {
-    const a = pass ? amp * 1.4 : amp;
-    ctx.beginPath();
-    ctx.moveTo(x1 + jit(a), y1 + jit(a));
-    ctx.bezierCurveTo(lerp(x1, x2, 0.3) + jit(a), lerp(y1, y2, 0.3) + jit(a),
-                      lerp(x1, x2, 0.7) + jit(a), lerp(y1, y2, 0.7) + jit(a), x2 + jit(a), y2 + jit(a));
-    ctx.stroke();
-  }
-}
-// Rechteck mit Strichen, die an den Ecken etwas überstehen
-function sketchRect(ctx, x, y, w, h, amp) {
-  const o = 6;
-  sketchLine(ctx, x - o, y, x + w + o, y, amp);
-  sketchLine(ctx, x + w, y - o, x + w, y + h + o, amp);
-  sketchLine(ctx, x + w + o, y + h, x - o, y + h, amp);
-  sketchLine(ctx, x, y + h + o, x, y - o, amp);
-}
-// Fläche mit leicht welligen Rändern, wie ausgeschnittenes Papier
-function sketchFill(ctx, x, y, w, h, amp = 2.5) {
-  const pts = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
-  ctx.beginPath();
-  pts.forEach(([px, py], i) => {
-    const [nx, ny] = pts[(i + 1) % 4];
-    const n = Math.max(2, Math.round(Math.hypot(nx - px, ny - py) / 80));
-    for (let k = 0; k < n; k++) {
-      const f = k / n;
-      ctx[i || k ? 'lineTo' : 'moveTo'](lerp(px, nx, f) + jit(amp), lerp(py, ny, f) + jit(amp));
-    }
-  });
-  ctx.closePath();
-  ctx.fill();
-}
-// Gekritzelter Unterstrich, k = wie weit er schon gezeichnet ist (0 bis 1)
-function scribble(ctx, x, y, len, k, width = 6) {
-  const n = 14, ys = [];
-  for (let i = 0; i <= n; i++) ys.push(jit(2.2));      // immer gleich viele Zufallswerte, egal wie weit k ist
-  const back = jit(3);
-  ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.lineWidth = width;
-  const draw = (dy, upto) => {
-    ctx.beginPath();
-    for (let i = 0; i <= n * upto; i++) ctx[i ? 'lineTo' : 'moveTo'](x + len * i / n, y + dy + ys[i] + Math.sin(i * 0.9) * 1.5);
-    ctx.stroke();
-  };
-  if (k > 0) draw(0, clamp01(k * 1.4));
-  if (k > 0.6) { ctx.globalAlpha = 0.7; ctx.lineWidth = width * 0.6; draw(7 + back, clamp01((k - 0.6) / 0.4) * 0.85); ctx.globalAlpha = 1; }
-}
-const fadeMat = (map, extra) => new T.MeshBasicMaterial(Object.assign({ map, transparent: true, opacity: 0 }, extra));
-
-function wrapText(ctx, text, maxW) {
-  const out = [];
-  let cur = '';
-  for (const word of text.split(' ')) {
-    const test = cur ? cur + ' ' + word : word;
-    if (ctx.measureText(test).width > maxW && cur) { out.push(cur); cur = word; } else cur = test;
-  }
-  if (cur) out.push(cur);
-  return out;
-}
-// Papier mit welligem Rand und einem Rahmen wie von Hand gezeichnet
-function paperFrame(c, bg = COL.paper, line = COL.ink) {
-  const { ctx, w, h } = c;
-  seedRnd(c.seed);
-  ctx.clearRect(0, 0, w, h);
-  ctx.globalAlpha = 1;
-  ctx.fillStyle = bg; sketchFill(ctx, 6, 6, w - 12, h - 12, 3);
-  ctx.strokeStyle = line; ctx.lineWidth = 3; ctx.lineCap = 'round';
-  sketchRect(ctx, 14, 14, w - 28, h - 28, 2.5);
-  ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
-}
-// Zählt alle Zahlen in einem Text von 0 hoch, Format bleibt gleich ("2'000 l", "1,56 Mio.", "7 bis 15 %")
-function countUp(str, k) {
-  return str.replace(/\d{1,3}(?:'\d{3})+|\d+(?:,\d+)?/g, m => {
-    const dec = (m.split(',')[1] || '').length;
-    const v = parseFloat(m.replace(/'/g, '').replace(',', '.')) * k;
-    const [i, d] = v.toFixed(dec).split('.');
-    const int = m.includes("'") ? i.replace(/\B(?=(\d{3})+(?!\d))/g, "'") : i;
-    return d ? int + ',' + d : int;
-  });
-}
-
-// Neu zeichnen kostet auf dem Handy viel. Deshalb in Stufen rechnen und nur zeichnen, wenn sich etwas ändert.
-const step = (v, n = 20) => Math.round(clamp01(v) * n) / n;
-function drawFront(c, f, s) {
-  const num = countUp(f.big, step(s.n, 30)), line = step(s.line), text = step(s.text / 1.2) * 1.2, hnt = step(s.hint);
-  const sig = [num, line, text, hnt].join('|');
-  if (c.sig === sig) return;
-  c.sig = sig;
-  const { ctx, w } = c;
-  paperFrame(c);
-  ctx.fillStyle = COL.ink; ctx.font = `500 104px ${FONT}`;
-  ctx.fillText(num, 44, 158);
-  ctx.strokeStyle = COL.acc; scribble(ctx, 44, 188, Math.min(ctx.measureText(num).width, 300), line);
-  ctx.fillStyle = COL.ink; ctx.font = `400 34px ${FONT}`;
-  wrapText(ctx, f.text, 712).forEach((l, i) => {
-    ctx.globalAlpha = clamp01(text * 1.6 - i * 0.5);
-    ctx.fillText(l, 44, 258 + i * 46);
-  });
-  ctx.globalAlpha = 1; ctx.fillStyle = COL.grey; ctx.font = `400 22px ${FONT}`;
-  ctx.fillText('Quelle: ' + f.src, 44, 404);
-  ctx.globalAlpha = hnt; ctx.textAlign = 'right';
-  ctx.fillText('antippen ↻', w - 40, 404);
-  ctx.globalAlpha = 1;
-  c.tex.needsUpdate = true;
-}
-function drawBack(c, f) {
-  const { ctx, w } = c;
-  paperFrame(c);
-  ctx.fillStyle = COL.grey; ctx.font = `600 22px ${FONT}`;
-  ctx.fillText('MEHR DAZU', 44, 70);
-  ctx.strokeStyle = COL.acc; scribble(ctx, 44, 92, 150, 1, 5);
-  ctx.fillStyle = COL.ink; ctx.font = `500 40px ${FONT}`;
-  wrapText(ctx, f.more, 712).forEach((l, i) => ctx.fillText(l, 44, 160 + i * 52));
-  ctx.fillStyle = COL.grey; ctx.font = `400 22px ${FONT}`;
-  if (f.moreSrc) ctx.fillText('Quelle: ' + f.moreSrc, 44, 404);
-  ctx.textAlign = 'right'; ctx.fillText('zurück ↻', w - 40, 404);
-  c.tex.needsUpdate = true;
-}
-function drawHeader(c, st) {
-  const { ctx } = c;
-  paperFrame(c);
-  ctx.fillStyle = COL.grey; ctx.font = `400 40px ${FONT}`;
-  ctx.fillText('Station ' + st.nr, 46, 116);
-  ctx.fillStyle = COL.ink; ctx.font = `600 72px ${FONT}`;
-  ctx.fillText(st.title, 300, 124);
-  c.tex.needsUpdate = true;
-}
-function drawQuestion(c, st) {
-  const { ctx, w } = c;
-  paperFrame(c, COL.ink, COL.paper);
-  ctx.textAlign = 'center'; ctx.fillStyle = COL.paper; ctx.font = `600 54px ${FONT}`;
-  ctx.fillText(st.question, w / 2, 112);
-  const tw = ctx.measureText(st.question).width;
-  ctx.strokeStyle = COL.acc; scribble(ctx, (w - tw) / 2, 140, tw, 1, 5);
-  ctx.textAlign = 'left';
-  c.tex.needsUpdate = true;
-}
-// Gezeichneter roter Pfeil vom Plakat zur Karte, k = wie weit er schon gezeichnet ist
-function drawArrow(c, k) {
-  const sig = step(k, 16);
-  if (c.sig === sig) return;
-  c.sig = sig;
-  const { ctx, w, h } = c;
-  seedRnd(c.seed);
-  ctx.clearRect(0, 0, w, h);
-  // Geschwungener Bogen: startet unten am Plakat, wölbt sich nach oben, endet an der Karte
-  const n = 20, pts = [];
-  const p0 = [14, h * 0.78], pc = [w * 0.45, h * 0.02], p1 = [w - 18, h * 0.62];
-  for (let i = 0; i <= n; i++) {
-    const t = i / n, u = 1 - t;
-    pts.push([u * u * p0[0] + 2 * u * t * pc[0] + t * t * p1[0] + jit(2),
-              u * u * p0[1] + 2 * u * t * pc[1] + t * t * p1[1] + jit(2.5)]);
-  }
-  const head = [jit(0.12), jit(0.12)];
-  ctx.strokeStyle = COL.acc; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.lineWidth = 7;
-  const upto = Math.round(n * sig);
-  if (upto > 0) {
-    ctx.beginPath();
-    for (let i = 0; i <= upto; i++) ctx[i ? 'lineTo' : 'moveTo'](...pts[i]);
-    ctx.stroke();
-  }
-  if (sig >= 1) {   // Pfeilspitze: zwei schnelle Striche entlang der Endrichtung
-    const [ex, ey] = pts[n], dirA = Math.atan2(p1[1] - pc[1], p1[0] - pc[0]);
-    [Math.PI - 0.5 + head[0], Math.PI + 0.5 + head[1]].forEach(a => {
-      ctx.beginPath(); ctx.moveTo(ex, ey); ctx.lineTo(ex + Math.cos(dirA + a) * 34, ey + Math.sin(dirA + a) * 34); ctx.stroke();
-    });
-  }
-  c.tex.needsUpdate = true;
-}
-
-// ---------- Scan-Effekt: die Linien des Plakats leuchten auf ----------
-const REVEAL_VS = `varying vec2 vUv;
+// ---------- Blatt mit Zeichnung ----------
+// 01-tusche.png: Rot = Tusche, Grün = wann der Strich gezeichnet wird. 01-farbe.jpg: Papier mit Aquarell.
+const BLATT_H = 297 / 210;
+const RAUSCHEN = `
+float zf(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float rau(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(zf(i), zf(i + vec2(1.0, 0.0)), f.x), mix(zf(i + vec2(0.0, 1.0)), zf(i + 1.0), f.x), f.y); }
+uniform float uBild; uniform float uWackeln;
+vec2 lebendig(vec2 uv) { return uv + (vec2(rau(uv * 16.0 + uBild * 7.3), rau(uv * 16.0 + 40.0 + uBild * 5.1)) - 0.5) * uWackeln; }`;
+const VS = `varying vec2 vUv;
 void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
-const REVEAL_FS = `uniform sampler2D uMap; uniform float uT; uniform float uO; varying vec2 vUv;
+const BLATT_FS = `varying vec2 vUv; uniform sampler2D uTusche; uniform sampler2D uFarbe;
+uniform float uPapier; uniform float uStrich; uniform float uAqua;` + RAUSCHEN + `
 void main() {
-  vec3 c = texture2D(uMap, vUv).rgb;
-  float ink = 1.0 - smoothstep(0.25, 0.8, dot(c, vec3(0.299, 0.587, 0.114)));
-  float d = vUv.y - (1.0 - uT * 1.25);            // > 0: bereits gescannt
-  float scanned = smoothstep(0.0, 0.015, d);
-  float glow = exp(-max(d, 0.0) * 5.0);            // frisch gescannt leuchtet stärker
-  float edge = exp(-abs(d) * 90.0);                // die Scan-Kante
-  float a = max(ink * scanned * (0.35 + 0.65 * glow) + edge * 0.9, scanned * 0.08 * glow);
-  vec3 col = mix(vec3(0.745, 0.235, 0.157), vec3(1.0, 0.6, 0.5), edge);
-  gl_FragColor = vec4(col, a * uO);
+  float d = distance(vUv, vec2(0.5)) * 1.25 + (rau(vUv * 5.0) - 0.5) * 0.3 + (rau(vUv * 22.0) - 0.5) * 0.09;
+  float papier = smoothstep(d - 0.012, d + 0.012, uPapier * 1.3 - 0.2);
+  if (papier < 0.01) discard;
+  float w = (1.0 - vUv.y) * 0.75 + rau(vUv * 4.0 + 9.0) * 0.35 + rau(vUv * 19.0) * 0.1;
+  float nass = smoothstep(w - 0.05, w + 0.05, uAqua * 1.35 - 0.1);
+  vec3 col = mix(vec3(0.965, 0.941, 0.886), texture2D(uFarbe, vUv).rgb, nass);
+  vec2 t = texture2D(uTusche, lebendig(vUv)).rg;
+  float wann = t.g / max(t.r, 0.02);
+  float tusche = t.r * smoothstep(wann - 0.004, wann + 0.004, uStrich * 1.02 - 0.01);
+  col = mix(col, vec3(0.114, 0.102, 0.110), tusche);
+  gl_FragColor = vec4(col, papier);
+}`;
+// Zahlen, Pfeile und Kreise: werden von links nach rechts gezeichnet
+const ZEICHEN_FS = `varying vec2 vUv; uniform sampler2D uMap; uniform float uT;` + RAUSCHEN + `
+void main() {
+  vec4 c = texture2D(uMap, lebendig(vUv));
+  gl_FragColor = vec4(c.rgb, min(1.0, c.a * 2.0) * smoothstep(vUv.x - 0.03, vUv.x + 0.03, uT * 1.06 - 0.03));
 }`;
 
-// ---------- Partikel ----------
-function sprite(kind) {
-  const c = canvasTex(128, 128), x = c.ctx;
-  x.translate(64, 64);
-  if (kind === 'salz') {
-    x.rotate(0.4); x.fillStyle = '#fff'; x.strokeStyle = 'rgba(20,20,20,.6)'; x.lineWidth = 7;
-    x.beginPath(); x.rect(-34, -34, 68, 68); x.fill(); x.stroke();
-  } else if (kind === 'fasern') {
-    const curve = () => { x.beginPath(); x.moveTo(-56, 18); x.bezierCurveTo(-20, -40, 20, 40, 56, -18); x.stroke(); };
-    x.lineCap = 'round';
-    x.strokeStyle = 'rgba(0,0,0,.35)'; x.lineWidth = 11; curve();
-    x.strokeStyle = '#fff'; x.lineWidth = 6; curve();
-  } else {
-    x.fillStyle = '#fff'; x.strokeStyle = 'rgba(0,0,0,.45)'; x.lineWidth = 5;
-    x.beginPath(); x.ellipse(0, 0, 34, 52, 0, 0, Math.PI * 2); x.fill(); x.stroke();
-    x.strokeStyle = 'rgba(0,0,0,.35)'; x.lineWidth = 4;
-    x.beginPath(); x.moveTo(0, -40); x.quadraticCurveTo(10, 0, 0, 40); x.stroke();
-  }
-  return c.tex;
-}
-const PARTICLES = {
-  // Salzkristalle steigen auf (Verdunstung)
-  salz:   { n: 50, size: [0.014, 0.028], v: [0.04, 0.09], axis: 'y', dir: 1, range: [-0.85, 1.0], spread: 0.6,
-            colors: ['#ffffff', '#f0f3f5', '#e3e8ec'] },
-  // Textilfasern ziehen quer durchs Bild
-  fasern: { n: 40, size: [0.04, 0.08], v: [0.03, 0.06], axis: 'x', dir: 1, range: [-1.3, 1.3], spread: 0.9,
-            colors: ['#be3c28', '#8f8a80', '#2b2b2b', '#d8cfc0'] },
-  // Kakaobohnen fallen
-  bohnen: { n: 30, size: [0.028, 0.042], v: [0.05, 0.1], axis: 'y', dir: -1, range: [-0.95, 1.0], spread: 0.6,
-            colors: ['#6b3f22', '#8a5232', '#4a2a17'] },
-};
-function makeParticles(kind) {
-  const P = PARTICLES[kind];
-  const mesh = new T.InstancedMesh(new T.PlaneGeometry(1, 1),
-    new T.MeshBasicMaterial({ map: sprite(kind), transparent: true, depthWrite: false, side: T.DoubleSide }), P.n);
-  mesh.frustumCulled = false;
-  const other = P.axis === 'y' ? 'x' : 'y';
-  const [a, b] = P.range;
-  const items = [];
-  const col = new T.Color();
-  const spawn = (p, anywhere) => {
-    p[P.axis] = anywhere ? rand(a, b) : (P.dir > 0 ? a : b);
-    p[other] = P.axis === 'y' ? rand(-P.spread, P.spread) : rand(-0.9, 0.9);
-    p.z = rand(0.03, 0.35); p.v = rand(...P.v); p.s = rand(...P.size);
-    p.rz = rand(0, 6.28); p.spin = rand(-1.2, 1.2); p.ph = rand(0, 6.28);
-    return p;
-  };
-  for (let n = 0; n < P.n; n++) {
-    items.push(spawn({}, true));
-    mesh.setColorAt(n, col.set(P.colors[n % P.colors.length]));
-  }
-  const dummy = new T.Object3D();
-  const api = {
-    mesh, fade: 0,
-    tick(t, dt) {
-      items.forEach((p, n) => {
-        p[P.axis] += P.dir * p.v * dt;
-        p[other] += Math.sin(t * 0.9 + p.ph) * 0.015 * dt;
-        p.rz += p.spin * dt;
-        if (p[P.axis] > b || p[P.axis] < a) spawn(p, false);
-        const u = (p[P.axis] - a) / (b - a);
-        const f = clamp01(Math.min(u, 1 - u) / 0.12);
-        dummy.position.set(p.x, p.y, p.z);
-        dummy.rotation.set(0, kind === 'fasern' ? Math.sin(t * p.spin + p.ph) * 1.2 : 0, p.rz);
-        dummy.scale.setScalar(Math.max(tiny, p.s * f * api.fade));
-        dummy.updateMatrix();
-        mesh.setMatrixAt(n, dummy.matrix);
-      });
-      mesh.instanceMatrix.needsUpdate = true;
-    }
-  };
-  return api;
-}
-
-// ---------- 3D-Objekte ----------
-// Jedes Objekt: obj (Group), reset(), play(tag), tick(t, dt)
-function modelAkku() {
-  const obj = new T.Group(), spin = new T.Group();
-  obj.add(spin);
-  const H = 0.3, R = 0.075;
-  const roll = canvasTex(64, 256);
-  ['#c27a4a', '#9aa0a6', '#2a2a2a', '#d9d4c7'].forEach((c, i) => {
-    roll.ctx.fillStyle = c;
-    for (let y = i * 6; y < 256; y += 24) roll.ctx.fillRect(0, y, 64, 6);
-  });
-  spin.add(new T.Mesh(new T.CylinderGeometry(R, R, H, 40),
-    new T.MeshStandardMaterial({ map: roll.tex, roughness: 0.45, metalness: 0.4 })));
-  const shell = canvasTex(512, 256);
-  shell.ctx.fillStyle = '#1b1b1b'; shell.ctx.fillRect(0, 0, 512, 256);
-  shell.ctx.fillStyle = COL.acc; shell.ctx.fillRect(0, 96, 512, 64);
-  shell.ctx.fillStyle = COL.paper; shell.ctx.font = `600 40px ${FONT}`; shell.ctx.textAlign = 'center';
-  shell.ctx.fillText('Li-ion', 256, 142);
-  const shellMat = new T.MeshStandardMaterial({ map: shell.tex, roughness: 0.35, metalness: 0.5, side: T.DoubleSide });
-  const halves = [0, 1].map(j => {
-    const m = new T.Mesh(new T.CylinderGeometry(R + 0.008, R + 0.008, H + 0.006, 32, 1, true, j * Math.PI, Math.PI), shellMat);
-    spin.add(m);
-    return m;
-  });
-  const silver = new T.MeshStandardMaterial({ color: '#c9c9c9', metalness: 0.8, roughness: 0.3 });
-  [[R + 0.008, 0.006, H / 2 + 0.003], [R + 0.008, 0.006, -H / 2 - 0.003], [0.03, 0.016, H / 2 + 0.014]].forEach(([r, h, y]) => {
-    const m = new T.Mesh(new T.CylinderGeometry(r, r, h, 40), silver);
-    m.position.y = y; spin.add(m);
-  });
-  // Elemente als Kacheln wie im Periodensystem
-  const tiles = [['3', 'Li', 'Lithium'], ['27', 'Co', 'Kobalt']].map(([nr, sym, name]) => {
-    const c = canvasTex(256, 256);
-    paperFrame(c);
-    c.ctx.fillStyle = COL.acc; c.ctx.font = `600 44px ${FONT}`; c.ctx.fillText(nr, 24, 60);
-    c.ctx.textAlign = 'center'; c.ctx.fillStyle = COL.ink; c.ctx.font = `600 116px ${FONT}`; c.ctx.fillText(sym, 128, 170);
-    c.ctx.fillStyle = COL.grey; c.ctx.font = `400 32px ${FONT}`; c.ctx.fillText(name, 128, 228);
-    const m = new T.Mesh(new T.PlaneGeometry(0.11, 0.11), fadeMat(c.tex, { opacity: 1, side: T.DoubleSide }));
-    obj.add(m);
-    return m;
-  });
-  let open = 0, tileS = 0;
-  return {
-    obj,
-    reset() { open = 0; tileS = 0; },
-    play(tag) {
-      tween(tag, { dur: 1000, ease: 'inOutCubic', update: k => { open = k; } });
-      tween(tag, { delay: 600, dur: 700, ease: 'outBack', update: k => { tileS = k; } });
-    },
-    tick(t, dt) {
-      spin.rotation.y += dt * 0.7;
-      halves[0].position.x = open * 0.07;
-      halves[1].position.x = -open * 0.07;
-      tiles.forEach((m, j) => {
-        const a = t * 0.9 + j * Math.PI;
-        m.position.set(Math.sin(a) * 0.2, 0.06 - j * 0.12, Math.cos(a) * 0.2);
-        m.scale.setScalar(Math.max(tiny, tileS));
-      });
-    }
-  };
-}
-
-function shirtShape() {
-  const s = new T.Shape();
-  s.moveTo(-0.06, 0.23); s.quadraticCurveTo(0, 0.17, 0.06, 0.23);
-  [[0.13, 0.21], [0.24, 0.12], [0.18, 0.04], [0.13, 0.08], [0.13, -0.23],
-   [-0.13, -0.23], [-0.13, 0.08], [-0.18, 0.04], [-0.24, 0.12], [-0.13, 0.21], [-0.06, 0.23]].forEach(p => s.lineTo(...p));
-  return s;
-}
-function modelShirt() {
-  const obj = new T.Group(), spin = new T.Group();
-  obj.add(spin);
-  const shape = shirtShape();
-  const body = new T.Mesh(new T.ExtrudeGeometry(shape, { depth: 0.03, bevelEnabled: true, bevelThickness: 0.008, bevelSize: 0.008, bevelSegments: 2, curveSegments: 12 }),
-    new T.MeshStandardMaterial({ color: '#f1eee8', roughness: 0.9 }));
-  body.geometry.translate(0, 0, -0.015);
-  spin.add(body);
-  // Wasser, das im T-Shirt hochsteigt
-  const water = new T.ShaderMaterial({
-    uniforms: { uLevel: { value: -0.3 }, uTime: { value: 0 } },
-    transparent: true,
-    vertexShader: 'varying vec2 vP; void main() { vP = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-    fragmentShader: `uniform float uLevel; uniform float uTime; varying vec2 vP;
-      void main() {
-        float surf = uLevel + 0.008 * sin(vP.x * 38.0 + uTime * 3.0);
-        if (vP.y > surf) discard;
-        float top = smoothstep(surf - 0.02, surf, vP.y);
-        gl_FragColor = vec4(mix(vec3(0.23, 0.45, 0.7), vec3(0.55, 0.75, 0.92), top), 0.92);
-      }`,
-  });
-  [0.026, -0.026].forEach(z => {
-    const m = new T.Mesh(new T.ShapeGeometry(shape, 12), water);
-    m.position.z = z;
-    if (z < 0) m.rotation.y = Math.PI;
-    spin.add(m);
-  });
-  const label = canvasTex(512, 192);
-  const drawLabel = k => {
-    const sig = countUp("2'700 l", step(k, 30));
-    if (label.sig === sig) return;
-    label.sig = sig;
-    paperFrame(label);
-    label.ctx.textAlign = 'center';
-    label.ctx.fillStyle = COL.ink; label.ctx.font = `600 84px ${FONT}`; label.ctx.fillText(sig, 256, 104);
-    label.ctx.fillStyle = COL.grey; label.ctx.font = `400 32px ${FONT}`; label.ctx.fillText('Wasser für 1 T-Shirt', 256, 160);
-    label.tex.needsUpdate = true;
-  };
-  const labelMesh = new T.Mesh(new T.PlaneGeometry(0.3, 0.1125), fadeMat(label.tex, { opacity: 1 }));
-  labelMesh.position.set(0, -0.32, 0.03);
-  obj.add(labelMesh);
-  return {
-    obj,
-    reset() { water.uniforms.uLevel.value = -0.3; drawLabel(0); },
-    play(tag) {
-      tween(tag, { dur: 2400, ease: 'inOutCubic', update: k => { water.uniforms.uLevel.value = lerp(-0.24, 0.235, k); drawLabel(k); } });
-    },
-    tick(t) {
-      spin.rotation.y = Math.sin(t * 0.6) * 0.6;
-      water.uniforms.uTime.value = t;
-    }
-  };
-}
-
-function modelKakao() {
-  const obj = new T.Group(), spin = new T.Group(), tilt = new T.Group();
-  obj.add(spin); spin.add(tilt);
-  tilt.rotation.z = 0.35;
-  const pts = [];
-  for (let k = 0; k <= 24; k++) {
-    const v = k / 24;
-    pts.push(new T.Vector2(0.105 * Math.pow(Math.sin(Math.PI * v), 0.75) + tiny, (v - 0.5) * 0.4));
-  }
-  const halfGeo = phiStart => {
-    const g = new T.LatheGeometry(pts, 40, phiStart, Math.PI);
-    const p = g.attributes.position;
-    for (let n = 0; n < p.count; n++) {   // Rillen der Kakaoschote
-      const x = p.getX(n), z = p.getZ(n);
-      const f = 1 + 0.1 * Math.pow(Math.abs(Math.cos(5 * Math.atan2(x, z))), 4);
-      p.setX(n, x * f); p.setZ(n, z * f);
-    }
-    g.computeVertexNormals();
-    return g;
-  };
-  const outside = new T.MeshStandardMaterial({ color: '#b8692a', roughness: 0.65 });
-  const inside = new T.MeshStandardMaterial({ color: '#efe3c8', roughness: 0.9, side: T.BackSide });
-  // Jede Hälfte hängt an einem Scharnier hinten an der Schote und klappt auf
-  const hinges = [0, Math.PI].map(phi => {
-    const hinge = new T.Group();
-    hinge.position.z = -0.1;
-    const g = halfGeo(phi);
-    [outside, inside].forEach(m => { const mesh = new T.Mesh(g, m); mesh.position.z = 0.1; hinge.add(mesh); });
-    tilt.add(hinge);
-    return hinge;
-  });
-  const stem = new T.Mesh(new T.CylinderGeometry(0.008, 0.011, 0.05, 10), new T.MeshStandardMaterial({ color: '#5a3a1c' }));
-  stem.position.y = 0.215; tilt.add(stem);
-  const beanMat = new T.MeshStandardMaterial({ color: '#e9dfd2', roughness: 0.8 });
-  const beans = [];
-  for (let b = 0; b < 10; b++) {
-    const m = new T.Mesh(new T.SphereGeometry(0.02, 14, 10), beanMat);
-    const a = b * 2.4;
-    m.position.set(Math.sin(a) * 0.03, -0.13 + b * 0.029, Math.cos(a) * 0.03);
-    tilt.add(m); beans.push(m);
-  }
-  let open = 0, pop = 0;
-  return {
-    obj,
-    reset() { open = 0; pop = 0; },
-    play(tag) {
-      tween(tag, { dur: 1100, ease: 'inOutCubic', update: k => { open = k; } });
-      tween(tag, { delay: 500, dur: 900, ease: 'outBack', update: k => { pop = k; } });
-    },
-    tick(t, dt) {
-      spin.rotation.y += dt * 0.5;
-      hinges[0].rotation.y = open * 0.9;
-      hinges[1].rotation.y = -open * 0.9;
-      beans.forEach((m, b) => {
-        const s = lerp(0.6, 1, clamp01(pop * 1.4 - b * 0.04));
-        m.scale.set(s, s * 1.45, s);
-      });
-    }
-  };
-}
-const MODELS = { akku: modelAkku, shirt: modelShirt, kakao: modelKakao };
-
-// ---------- Station aufbauen ----------
 const scene = document.getElementById('scene');
 const loader = new T.TextureLoader();
-const deg = d => d * Math.PI / 180;
+const uBild = { value: 0 }, uWackeln = { value: WACKELN };
+const maps = {}, laden = [];
+function bild(name) {
+  if (!maps[name]) {
+    laden.push(new Promise(fertig => {
+      maps[name] = loader.load('zeichnungen/' + name, t => { if (scene.renderer) scene.renderer.initTexture(t); fertig(); }, undefined, fertig);
+    }));
+    maps[name].anisotropy = 4;
+  }
+  return maps[name];
+}
+// Millimeter auf dem Blatt -> Plakat-Einheiten (1 = Plakatbreite)
+const mm = (x, y, z) => new T.Vector3((x - 105) / 210, (148.5 - y) / 210, z);
 
+function zeichen(name, x, y, breite, { z = 0.03, grad = 0, spiegeln = false } = {}) {
+  const [w, h] = MASSE[name], b = breite / 210;
+  const m = new T.Mesh(new T.PlaneGeometry(b, b * h / w), new T.ShaderMaterial({
+    uniforms: { uMap: { value: bild(name + '.png') }, uT: { value: 0 }, uBild, uWackeln: { value: WACKELN * 8 } },
+    vertexShader: VS, fragmentShader: ZEICHEN_FS, transparent: true, depthWrite: false, side: T.DoubleSide }));
+  m.position.copy(mm(x, y, z));
+  m.rotation.z = grad * Math.PI / 180;
+  if (spiegeln) m.scale.x = -1;
+  m.renderOrder = 2;
+  return m;
+}
+
+// ---------- Station aufbauen ----------
 function buildStation(st, i) {
   const tag = 'st' + i + ':';
   const root = document.createElement('a-entity');
@@ -593,236 +184,101 @@ function buildStation(st, i) {
   scene.appendChild(root);
   const R = root.object3D;
   const taps = [];
-  // Antippbare Teile brauchen ein eigenes a-entity, damit der Raycaster sie findet
-  function tappable(obj, onTap) {
-    const el = document.createElement('a-entity');
-    root.appendChild(el);
-    el.setObject3D('mesh', obj);
-    el.addEventListener('click', e => { if (st.active) onTap(e.detail && e.detail.intersection); });
-    taps.push(el);
-    return el;
-  }
 
   if (DEMO) {   // Im Testmodus das Plakat selbst anzeigen
     const tex = loader.load(st.poster);
     tex.colorSpace = T.SRGBColorSpace;
-    R.add(new T.Mesh(new T.PlaneGeometry(1, POSTER_H), new T.MeshBasicMaterial({ map: tex })));
+    R.add(new T.Mesh(new T.PlaneGeometry(1, BLATT_H), new T.MeshBasicMaterial({ map: tex })));
   }
 
-  // Scan-Effekt
-  const U = { uMap: { value: loader.load(st.poster) }, uT: { value: 0 }, uO: { value: 0 } };
-  const reveal = new T.Mesh(new T.PlaneGeometry(1, POSTER_H),
-    new T.ShaderMaterial({ uniforms: U, vertexShader: REVEAL_VS, fragmentShader: REVEAL_FS, transparent: true, depthWrite: false }));
-  reveal.position.z = 0.004;
-  R.add(reveal);
+  const U = { uTusche: { value: bild(st.nr + '-tusche.png') }, uFarbe: { value: bild(st.nr + '-farbe.jpg') },
+              uPapier: { value: 0 }, uStrich: { value: 0 }, uAqua: { value: 0 }, uBild, uWackeln };
+  const blatt = new T.Mesh(new T.PlaneGeometry(1.01, 1.01 * BLATT_H),
+    new T.ShaderMaterial({ uniforms: U, vertexShader: VS, fragmentShader: BLATT_FS, transparent: true, depthWrite: false }));
+  blatt.position.z = 0.006;
+  blatt.renderOrder = 1;
+  R.add(blatt);
 
-  // Schatten unter dem Video, wenn es sich hebt
-  const sh = canvasTex(256, 352);
-  sh.ctx.shadowColor = '#000'; sh.ctx.shadowBlur = 28; sh.ctx.fillStyle = '#000';
-  sh.ctx.fillRect(40, 40, 176, 272);
-  const shadow = new T.Mesh(new T.PlaneGeometry(256 / 176, 352 / 272 * POSTER_H), fadeMat(sh.tex, { depthWrite: false }));
-  shadow.position.set(0, -0.025, 0.006);
-  R.add(shadow);
-
-  // Video
-  const vEl = document.getElementById(st.video);
-  // Nur dann ein neues Bild hochladen, wenn das Video wirklich ein neues hat (25/30 statt 60 Mal pro Sekunde)
-  let vTex;
-  if (vEl.requestVideoFrameCallback) {
-    vTex = new T.Texture(vEl);
-    vTex.minFilter = T.LinearFilter; vTex.generateMipmaps = false;
-    const onFrame = () => { vTex.needsUpdate = true; vEl.requestVideoFrameCallback(onFrame); };
-    vEl.requestVideoFrameCallback(onFrame);
-  } else {
-    vTex = new T.VideoTexture(vEl);
-  }
-  vTex.colorSpace = T.SRGBColorSpace;
-  const vMat = fadeMat(vTex);
-  if (st.chroma) {   // Greenscreen: diese Farbe wird durchsichtig
-    const key = new T.Color(st.chroma);
-    vMat.onBeforeCompile = s => {
-      s.uniforms.uKey = { value: new T.Vector3(key.r, key.g, key.b) };
-      s.fragmentShader = 'uniform vec3 uKey;\n' + s.fragmentShader.replace('#include <map_fragment>',
-        '#include <map_fragment>\n diffuseColor.a *= smoothstep(0.28, 0.42, distance(diffuseColor.rgb, uKey));');
-    };
-  }
-  const video = new T.Mesh(new T.PlaneGeometry(1, 1.4139), vMat);
-  R.add(video);
-
-  // Karten
-  const cards = [];
-  LAYOUT.forEach((c, k) => {
-    const g = new T.Group(), flip = new T.Group();
-    g.add(flip);
-    g.visible = false;
-    const cd = { c, k, g, flip, mats: [], base: new T.Vector3(c.x, c.y, c.z), bob: 0, ready: false, flipped: false,
-                 s: { n: 0, line: 0, text: 0, hint: 0 } };
-    const addPlane = (tex, back) => {
-      const m = fadeMat(tex);
-      const mesh = new T.Mesh(new T.PlaneGeometry(c.w, c.h), m);
-      if (back) mesh.rotation.y = Math.PI;
-      flip.add(mesh); cd.mats.push(m);
-    };
-    if (c.card.startsWith('fakt')) {
-      const f = st.facts[parseInt(c.card.slice(4), 10) - 1];
-      cd.fact = f;
-      cd.front = canvasTex(800, 440);
-      const back = canvasTex(800, 440);
-      drawFront(cd.front, f, cd.s); drawBack(back, f);
-      addPlane(cd.front.tex, false); addPlane(back.tex, true);
-      tappable(g, () => flipCard(cd));
-      // gezeichneter roter Pfeil vom Plakatrand zur Karte
-      const sgn = Math.sign(c.x);
-      const start = new T.Vector3(sgn * 0.5, c.y, 0.06);   // knapp vor dem Videorand
-      // Ziel: oben auf die Karte, damit der Bogen über der Karte sichtbar ist (die Karte selbst verdeckt die Lücke zum Plakat)
-      const end = new T.Vector3(-sgn * c.w * 0.15, c.h / 2 + 0.01, 0).applyAxisAngle(new T.Vector3(0, 1, 0), deg(c.rot)).add(new T.Vector3(c.x, c.y, c.z));
-      const dir = end.sub(start);
-      const len = dir.length();
-      cd.arrow = canvasTex(512, 160);
-      drawArrow(cd.arrow, 0);
-      const geo = new T.PlaneGeometry(len, 0.13);
-      geo.translate(len / 2, 0, 0);
-      cd.line = new T.Mesh(geo, new T.MeshBasicMaterial({ map: cd.arrow.tex, transparent: true, depthWrite: false, side: T.DoubleSide }));
-      cd.line.position.copy(start);
-      // Pfeil liegt auf der Linie Plakat → Karte, ist aber so gedreht, dass man ihn von vorne sieht (Bogen nach oben)
-      const xA = dir.normalize(), yA = new T.Vector3(0, 0, 1).cross(xA).normalize();
-      if (yA.y < 0) yA.negate();
-      cd.line.quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(xA, yA, xA.clone().cross(yA)));
-      cd.dot = new T.Mesh(new T.CircleGeometry(0.011, 20), new T.MeshBasicMaterial({ color: COL.acc, transparent: true, depthWrite: false }));
-      cd.dot.position.set(start.x, start.y - 0.036, start.z);   // dort, wo der Bogen beginnt
-      R.add(cd.line, cd.dot);
-    } else if (c.card === 'header') {
-      const t = canvasTex(1000, 200);
-      drawHeader(t, st);
-      addPlane(t.tex, false);
-      R.add(g);
-    } else if (c.card === 'frage') {
-      const t = canvasTex(1000, 200);
-      drawQuestion(t, st);
-      addPlane(t.tex, false);
-      R.add(g);
-    }
-    cards.push(cd);
+  const marken = st.facts.map((f, k) => {
+    const [name, x, y] = f.zahl, [pn, px, py, pb, grad, spiegeln] = f.pfeil;
+    const [w, h] = MASSE[name], breite = 17 * w / h;
+    const zahl = zeichen(name, x, y, breite), pfeil = zeichen(pn, px, py, pb, { z: 0.02, grad, spiegeln });
+    // lange Zahlen bekommen den flachen, kurze den runden Kreis
+    const kreis = w / h > 2 ? zeichen('kreis2', x, y, breite * 1.12, { z: 0.034 }) : zeichen('kreis4', x, y, breite * 1.12, { z: 0.034 });
+    if (w / h > 2) kreis.scale.y = 1.45;
+    R.add(zahl, pfeil, kreis);
+    // unsichtbare, etwas grössere Fläche zum Antippen
+    const flaeche = new T.Mesh(new T.PlaneGeometry(Math.max(breite, 26) / 210, 24 / 210),
+      new T.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }));
+    flaeche.position.copy(mm(x, y, 0.04));
+    R.add(flaeche);
+    const m = { zahl, pfeil, kreis, bereit: false, offen: false };
+    flaeche.tipp = () => { if (m.bereit) antippen(m, f, name); };
+    taps.push(flaeche);
+    return m;
   });
+  const t = m => m.material.uniforms.uT;
 
-  function flipCard(cd) {
-    if (!cd.ready) return;
-    cd.flipped = !cd.flipped;
-    const from = cd.flip.rotation.y, to = cd.flipped ? Math.PI : 0;
-    stopTweens(tag + 'f' + cd.k);
-    tween(tag + 'f' + cd.k, { dur: 700, ease: 'inOutCubic', update: (e, raw) => {
-      cd.flip.rotation.y = lerp(from, to, e);
-      cd.flip.position.z = Math.sin(raw * Math.PI) * 0.08;
-    } });
-  }
-
-  // 3D-Objekt
-  const model = MODELS[st.model]();
-  const mg = model.obj;
-  const m = { base: new T.Vector3(), s: tiny };
-  const CENTER = new T.Vector3(0, 0.06, 0.38);
-  const REST = new T.Vector3(MODEL_REST.x, MODEL_REST.y, MODEL_REST.z);
-  function moveModel(to, s, dur) {
-    const fb = m.base.clone(), fs = m.s;
-    tween(tag + 'm', { dur, ease: 'inOutCubic', update: k => { m.base.lerpVectors(fb, to, k); m.s = lerp(fs, s, k); } });
-  }
-  function modelShow(fromStart) {
-    stopTweens(tag + 'm');
-    if (fromStart) {
-      m.base.set(0, 0.02, 0.02); m.s = tiny;
-      tween(tag + 'm', { delay: TIMING.model, dur: 900, ease: 'outBack', update: k => { m.base.lerpVectors(new T.Vector3(0, 0.02, 0.02), CENTER, k); m.s = lerp(tiny, 1, k); } });
-    } else {
-      moveModel(CENTER, 1, 700);
+  function antippen(m, f, name) {
+    if (!m.offen) {
+      m.offen = true;
+      tween(tag, { dur: 550, ease: 'inOutCubic', update: k => { t(m.kreis).value = k; } });
     }
-    const t0 = fromStart ? TIMING.explode : 700;
-    later(tag + 'm', t0, () => { model.reset(); model.play(tag + 'm'); });
-    later(tag + 'm', fromStart ? TIMING.modelRest : 3300, () => moveModel(REST, MODEL_REST.scale, 900));
+    zeigeNotiz(f, name);
   }
-  tappable(mg, () => modelShow(false));
-
-  // Partikel
-  const parts = makeParticles(st.particles);
-  R.add(parts.mesh);
 
   st.root = root; st.tag = tag; st.taps = taps;
 
   st.reset = () => {
     stopTweens(tag);
-    U.uT.value = 0; U.uO.value = 0;
-    vMat.opacity = 0; video.position.z = 0.01; video.scale.setScalar(0.94);
-    shadow.material.opacity = 0;
-    cards.forEach(cd => {
-      cd.g.visible = false; cd.ready = false; cd.bob = 0; cd.flipped = false;
-      cd.flip.rotation.y = 0; cd.flip.position.z = 0;
-      cd.mats.forEach(mm => { mm.opacity = 0; });
-      Object.assign(cd.s, { n: 0, line: 0, text: 0, hint: 0 });
-      if (cd.fact) drawFront(cd.front, cd.fact, cd.s);
-      if (cd.line) { drawArrow(cd.arrow, 0); cd.dot.scale.setScalar(tiny); }
-    });
-    model.reset(); m.s = tiny;
-    parts.fade = 0;
+    U.uPapier.value = U.uStrich.value = U.uAqua.value = 0;
+    marken.forEach(m => { m.bereit = m.offen = false; [m.zahl, m.pfeil, m.kreis].forEach(o => { t(o).value = 0; }); });
   };
 
   st.intro = () => {
-    // 1. Scan läuft über das Plakat
-    U.uO.value = 1;
-    tween(tag, { dur: 1800, ease: 'inOutCubic', update: k => { U.uT.value = k; } });
-    tween(tag, { delay: 200, dur: 1500, update: k => { parts.fade = k; } });
-    // 2. 3D-Objekt
-    modelShow(true);
-    // 3. Karten fliegen heraus, Zahlen zählen hoch
-    cards.forEach(cd => {
-      const c = cd.c, fact = !!cd.fact;
-      const to = new T.Vector3(c.x, c.y, c.z);
-      const from = fact ? new T.Vector3(c.x * 0.3, c.y, 0) : new T.Vector3(0, Math.sign(c.y) * 0.707, 0.02);
-      tween(tag, { delay: c.delay, dur: 900, ease: 'outBack', update: (k, raw) => {
-        cd.g.visible = true;
-        cd.base.lerpVectors(from, to, k);
-        cd.g.rotation.set(fact ? lerp(-1.1, 0, k) : 0, lerp(0, deg(c.rot), k), 0);
-        cd.g.scale.set(lerp(fact ? 0.4 : 0.05, 1, k), fact ? lerp(0.4, 1, k) : 1, 1);
-        cd.mats.forEach(mm => { mm.opacity = clamp01(raw * 2); });
-      }, done: () => {
-        cd.ready = true;
-        tween(tag, { dur: 800, ease: 'inOutCubic', update: k => { cd.bob = k; } });
-      } });
-      if (cd.line) tween(tag, { delay: c.delay + 150, dur: 700, ease: 'inOutCubic', update: (k, raw) => {
-        drawArrow(cd.arrow, k);
-        cd.dot.scale.setScalar(Math.max(tiny, clamp01(raw * 3)));
-      } });
-      if (fact) tween(tag, { delay: c.delay + 500, dur: 1400, update: (k, raw) => {
-        Object.assign(cd.s, { n: k, line: raw * 1.8, text: raw * 1.5 - 0.3, hint: raw * 2 - 1 });
-        drawFront(cd.front, cd.fact, cd.s);
-      } });
+    const lauf = ([delay, dur], ease, u) => tween(tag, { delay, dur, ease, update: k => { u.value = k; } });
+    lauf(TIMING.papier, 'outCubic', U.uPapier);
+    lauf(TIMING.tusche, 'linear', U.uStrich);
+    lauf(TIMING.farbe, 'linear', U.uAqua);
+    marken.forEach((m, k) => {
+      const start = TIMING.zahlen[0] + k * TIMING.zahlen[1];
+      tween(tag, { delay: start, dur: 600, ease: 'linear', update: v => { t(m.zahl).value = v; }, done: () => { m.bereit = true; } });
+      tween(tag, { delay: start + 350, dur: 500, ease: 'inOutCubic', update: v => { t(m.pfeil).value = v; } });
     });
-    // 4. Video hebt sich aus dem Plakat
-    later(tag, TIMING.video, () => { vEl.currentTime = 0; vEl.play().catch(() => {}); });
-    tween(tag, { delay: TIMING.video, dur: 1100, update: k => {
-      vMat.opacity = k;
-      video.position.z = lerp(0.01, 0.05, k);
-      video.scale.setScalar(lerp(0.94, 1, k));
-      shadow.material.opacity = 0.45 * k;
-      U.uO.value = 1 - k;
-    } });
   };
-
-  st.tick = (t, dt) => {
-    cards.forEach(cd => {
-      cd.g.position.copy(cd.base);
-      cd.g.position.y += cd.bob * 0.012 * Math.sin(t * (1.6 + cd.k * 0.15) + cd.k);
-    });
-    mg.position.copy(m.base);
-    mg.scale.setScalar(Math.max(tiny, m.s));
-    model.tick(t, dt);
-    parts.tick(t, dt);
-  };
-  tickers.push((t, dt) => { if (st.active) st.tick(t, dt); });
 }
+// Die Linien leben: sechsmal pro Sekunde liegt alles ein kleines bisschen anders, wie bei einem Zeichentrickfilm
+tickers.push(s => { uBild.value = Math.floor(s * 6) % 12; });
+
+// ---------- Notiz zu einer Zahl ----------
+const $ = id => document.getElementById(id);
+function zeigeNotiz(f, name) {
+  $('noteImg').src = 'zeichnungen/' + name + '.png';
+  $('noteImg').alt = f.big;
+  $('noteText').textContent = f.big + ' ' + f.text;
+  $('noteMore').textContent = f.more;
+  $('noteSrc').textContent = 'Quelle: ' + [f.src, f.moreSrc].filter((q, i, a) => q && a.indexOf(q) === i).join('; ');
+  $('note').classList.remove('hidden');
+  $('hint').classList.add('hidden');
+}
+const schliesseNotiz = () => $('note').classList.add('hidden');
+$('noteClose').addEventListener('click', schliesseNotiz);
+
+// ---------- Antippen ----------
+const strahl = new T.Raycaster(), punkt = new T.Vector2();
+window.addEventListener('click', e => {
+  const st = STATIONS.find(s => s.active);
+  if (!st || !scene.canvas || e.target.closest('#note, #bar, #demoBar, .screen')) return;
+  const r = scene.canvas.getBoundingClientRect();
+  punkt.set((e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2);
+  strahl.setFromCamera(punkt, scene.camera);
+  strahl.far = Infinity;
+  const treffer = strahl.intersectObjects(st.taps, false)[0];
+  if (treffer) treffer.object.tipp(); else schliesseNotiz();
+});
 
 // ---------- Ablauf ----------
-const bar = document.getElementById('bar');
-const scanning = document.getElementById('scanning');
-const hint = document.getElementById('hint');
-const videos = ['v0', 'v1', 'v2'].map(id => document.getElementById(id));
+const bar = $('bar'), scanning = $('scanning'), hint = $('hint');
 let hintShown = false;
 
 function activate(st) {
@@ -831,24 +287,22 @@ function activate(st) {
   const follow = st.root.components['follow-anchor'];
   follow.snap = true; follow.active = true;
   st.root.setAttribute('visible', 'true');
-  st.taps.forEach(el => el.classList.add('tap'));
+  schliesseNotiz();
   st.reset();
   st.intro();
   if (!hintShown) {
-    hintShown = true;
-    later('hint', TIMING.hint, () => hint.classList.remove('hidden'));
-    later('hint', TIMING.hint + 4500, () => hint.classList.add('hidden'));
+    later('hint', TIMING.tipp, () => { if (st.active && $('note').classList.contains('hidden')) { hintShown = true; hint.classList.remove('hidden'); } });
+    later('hint', TIMING.tipp + 4500, () => hint.classList.add('hidden'));
   }
 }
 
 function deactivate(st) {
   st.active = false;
   clearTimeout(st.timer); st.timer = null;
-  stopTweens(st.tag);
+  stopTweens(st.tag); stopTweens('hint'); hint.classList.add('hidden');
   st.root.components['follow-anchor'].active = false;
   st.root.setAttribute('visible', 'false');
-  st.taps.forEach(el => el.classList.remove('tap'));
-  document.getElementById(st.video).pause();
+  schliesseNotiz();
   updateUi();
 }
 
@@ -856,8 +310,9 @@ function updateUi(lost) {
   const cur = STATIONS.find(s => s.active);
   if (!cur) { bar.classList.add('hidden'); if (!DEMO) scanning.classList.remove('hidden'); return; }
   scanning.classList.add('hidden');
-  document.getElementById('barStation').textContent = 'Station ' + cur.nr;
-  document.getElementById('barTitle').textContent = lost ? 'Plakat wieder ins Bild nehmen' : cur.title;
+  $('barTitle').src = 'zeichnungen/' + cur.titleImg + '.png';
+  $('barTitle').alt = cur.title;
+  $('barLost').textContent = lost ? 'Plakat wieder ins Bild nehmen' : '';
   bar.classList.remove('hidden');
 }
 
@@ -868,14 +323,10 @@ function wire() {
   STATIONS.forEach((st, i) => {
     st.active = false; st.timer = null;
     buildStation(st, i);
-    const anchor = document.getElementById('anchor' + i);
+    const anchor = $('anchor' + i);
     anchor.addEventListener('targetFound', () => {
-      if (st.active) {            // nur kurz verloren: einfach weiterlaufen lassen
-        clearTimeout(st.timer); st.timer = null;
-        const v = document.getElementById(st.video); if (v.paused) v.play().catch(() => {});
-      } else {
-        activate(st);
-      }
+      if (st.active) { clearTimeout(st.timer); st.timer = null; }   // nur kurz verloren: einfach weiterlaufen lassen
+      else activate(st);
       updateUi(false);
     });
     anchor.addEventListener('targetLost', () => {
@@ -908,7 +359,7 @@ if (scene.hasLoaded) { wire(); warmup(); } else scene.addEventListener('loaded',
 
 // ---------- Testmodus ohne Kamera: index.html?demo ----------
 let demoIdx = -1, yaw = 0, pitch = 0, tYaw = 0, tPitch = 0;
-const demoPos = new T.Vector3(0, 0.2, -2.3), demoQ = new T.Quaternion(), demoE = new T.Euler(), one = new T.Vector3(1, 1, 1);
+const demoPos = new T.Vector3(0, 0.12, innerWidth < innerHeight ? -1.6 : -1.75), demoQ = new T.Quaternion(), demoE = new T.Euler(), one = new T.Vector3(1, 1, 1);
 function showDemo(i) {
   STATIONS.forEach((st, j) => { if (j !== i) document.getElementById('anchor' + j).object3D.visible = false; });
   demoIdx = i;
@@ -920,7 +371,6 @@ function showDemo(i) {
 }
 function startDemo() {
   document.body.classList.add('demo');
-  scene.setAttribute('background', 'color: #1d1d1d');
   document.getElementById('demoBar').classList.remove('hidden');
   document.querySelectorAll('#demoBar button').forEach(b => b.addEventListener('click', () => showDemo(+b.dataset.i)));
   window.addEventListener('keydown', e => { if ('123'.includes(e.key)) showDemo(+e.key - 1); });
@@ -938,31 +388,22 @@ function startDemo() {
   showDemo(0);
 }
 
-if (DEMO) document.getElementById('startBtn').textContent = 'Test ohne Kamera starten';
+if (DEMO) $('startBtn').textContent = 'Test ohne Kamera starten';
 
-const status = scanning.querySelector('p');
+const status = scanning.querySelector('p'), such = scanning.querySelector('.such');
 function showError(detail) {
-  document.getElementById('errorDetail').textContent = detail || '';
-  document.getElementById('error').classList.remove('hidden');
-}
-// Videos einmal per Klick "freischalten" (wichtig für iPhone). Höchstens 1.5 s warten, falls ein Video hängt.
-function unlockVideos() {
-  return Promise.all(videos.map(v => Promise.race([
-    v.play().then(() => { v.pause(); v.currentTime = 0; }).catch(() => {}),
-    new Promise(r => setTimeout(r, 1500)),
-  ])));
+  $('errorDetail').textContent = detail || '';
+  $('error').classList.remove('hidden');
 }
 
-document.getElementById('startBtn').addEventListener('click', async () => {
-  const unlocking = unlockVideos();   // muss direkt im Tipp starten
-  // Bewegungssensor: das iPhone fragt danach, auch das muss direkt im Tipp passieren
+$('startBtn').addEventListener('click', async () => {
+  // Bewegungssensor: das iPhone fragt danach, das muss direkt im Tipp passieren
   const DOE = window.DeviceOrientationEvent;
   const motion = !TRACKING.gyro || !DOE ? Promise.resolve('aus')
     : DOE.requestPermission ? DOE.requestPermission().catch(() => 'denied') : Promise.resolve('granted');
   motion.then(r => { if (r === 'granted') gyro.listen(); });
   if (DEMO) {
-    await unlocking;
-    document.getElementById('start').classList.add('hidden');
+    $('start').classList.add('hidden');
     startDemo();
     return;
   }
@@ -981,11 +422,11 @@ document.getElementById('startBtn').addEventListener('click', async () => {
   }
   const md = navigator.mediaDevices, original = md.getUserMedia.bind(md);
   md.getUserMedia = () => { md.getUserMedia = original; return Promise.resolve(stream); };
-  await unlocking;
-  document.getElementById('start').classList.add('hidden');
+  $('start').classList.add('hidden');
   scanning.classList.remove('hidden');
-  status.textContent = 'Bilderkennung wird geladen …';
-  scene.addEventListener('arReady', () => { status.textContent = 'Halte die Kamera auf ein Plakat'; }, { once: true });
+  such.classList.add('hidden'); status.classList.remove('hidden');
+  scene.addEventListener('arReady', () => { status.classList.add('hidden'); such.classList.remove('hidden'); }, { once: true });
+  await Promise.race([Promise.all(laden), new Promise(r => setTimeout(r, 15000))]);   // erst suchen, wenn die Zeichnungen da sind
   const sys = scene.systems['mindar-image-system'];
   sys.start();
   // iPhone: das Kamerabild ausdrücklich stumm schalten und abspielen
