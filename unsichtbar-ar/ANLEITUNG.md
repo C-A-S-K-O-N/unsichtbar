@@ -10,7 +10,7 @@ Online: https://c-a-s-k-o-n.github.io/unsichtbar/unsichtbar-ar/
 |---|---|
 | `index.html` | Startseite und AR-Szene, oben im Script die Einstellungen (Zeiten, Ruhe) |
 | `inhalte.js` | Alle Texte, Zahlen, Quellen und die Positionen von Zahlen und Pfeilen |
-| `ar.js` | Der Ablauf: Papier, Tusche, Farbe, Zahlen, Antippen |
+| `ar.js` | Der Ablauf: Papier, Tusche, Farbe, Zahlen, Zettel, Antippen |
 | `zeichnungen/` | Alle Zeichnungen. `pfeil…`, `kreis…` und `strich…` stammen 1:1 aus dem Skizzenbuch |
 | `vorschau.html` | Alle Zeichnungen und Fakten ohne Kamera (Backup, falls AR nicht klappt) |
 | `quellen.html` | Alle Quellen mit Links |
@@ -25,8 +25,8 @@ Online: https://c-a-s-k-o-n.github.io/unsichtbar/unsichtbar-ar/
 1. **Papier** breitet sich über dem Plakat aus.
 2. **Tusche:** Die Zeichnung zeichnet sich Strich für Strich.
 3. **Farbe** läuft in die Zeichnung hinein.
-4. **Zahlen** erscheinen, rote Pfeile zeigen auf die passende Stelle.
-5. **Antippen:** Ein roter Kreis zeichnet sich um die Zahl, unten erscheint die Notiz mit Fakt und Quelle.
+4. **Zahlen** erscheinen, rote Pfeile zeigen auf die passende Stelle. Zu jeder Zahl fliegt ein **Zettel** mit dem Text an seinen Platz, zwei über und zwei unter dem Plakat.
+5. **Antippen:** Ein roter Kreis zeichnet sich um die Zahl, und ihr Zettel kommt gross nach vorne. Nochmals oder daneben tippen legt ihn zurück.
 
 Verliert die Kamera das Plakat kurz, bleibt alles stehen. Erst nach 6 Sekunden wird es zurückgesetzt (`GRACE_MS` in `index.html`).
 
@@ -42,7 +42,7 @@ Lokal geht das nur über einen kleinen Server, z. B. die Extension «Live Server
 
 ## Ändern
 
-- **Texte und Zahlen:** `inhalte.js`. Die grossen Zahlen auf dem Blatt sind Bilder (`zeichnungen/z-…png`).
+- **Texte und Zahlen:** `inhalte.js` gilt für die Vorschau. In der AR sind Zahlen (`z-…png`) und Zettel (`notiz-…webp`) gezeichnete Bilder und müssen bei einer Änderung neu erstellt werden.
 - **Tempo:** `TIMING` in `index.html`. **Leben der Linien:** `WACKELN`, 0 = ganz ruhig.
 - **Plakat ändern:** Dann braucht es neue Erkennungsdaten. Die drei Plakate in der Reihenfolge 01, 02, 03 im MindAR Compiler (https://hiukim.github.io/mind-ar-js-doc/tools/compile) hochladen und als `targets/targets.mind` speichern.
 

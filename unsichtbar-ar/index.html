@@ -41,21 +41,12 @@
 </div>
 
 <!-- Tipp, der einmal kurz erscheint -->
-<div id="hint" class="hidden">Tippe auf eine Zahl</div>
+<div id="hint" class="hidden">Tippe auf einen Zettel</div>
 
 <!-- Testmodus ohne Kamera (index.html?demo) -->
 <div id="demoBar" class="hidden">
   <span>Test</span>
   <button data-i="0">01</button><button data-i="1">02</button><button data-i="2">03</button>
-</div>
-
-<!-- Notiz zu einer Zahl -->
-<div id="note" class="hidden" role="dialog" aria-live="polite">
-  <button id="noteClose" aria-label="Schliessen">×</button>
-  <img id="noteImg" alt="">
-  <p id="noteText"></p>
-  <p id="noteMore"></p>
-  <p id="noteSrc" class="small"></p>
 </div>
 
 <!-- Info-Leiste wenn ein Plakat erkannt ist -->
@@ -103,8 +94,8 @@ const TIMING = {
   papier: [0, 1300],      // Papier breitet sich über dem Plakat aus
   tusche: [700, 6500],    // die Zeichnung zeichnet sich Strich für Strich
   farbe: [4600, 3200],    // die Aquarellfarbe läuft hinein
-  zahlen: [6400, 500],    // erste Zahl mit Pfeil, dann alle 500 ms die nächste
-  tipp: 9200,             // Tipp «Tippe auf eine Zahl» (nur beim ersten Plakat)
+  zahlen: [6400, 500],    // erste Zahl mit Pfeil und Zettel, dann alle 500 ms die nächste
+  tipp: 9200,             // Tipp «Tippe auf einen Zettel» (nur beim ersten Plakat)
 };
 const WACKELN = 0.0011;   // wie stark die Linien leben (0 = ganz ruhig)
 

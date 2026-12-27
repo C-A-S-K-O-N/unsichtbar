@@ -1,6 +1,7 @@
 /* Unsichtbar · AR
    Pro Station: Papier breitet sich über dem Plakat aus, die Zeichnung zeichnet sich Strich für Strich,
-   die Farbe läuft hinein, dann erscheinen Zahlen mit Pfeilen. Antippen kreist eine Zahl ein und zeigt die Notiz.
+   die Farbe läuft hinein, dann erscheinen Zahlen mit Pfeilen und Zettel mit den Texten.
+   Antippen kreist eine Zahl ein und holt ihren Zettel gross nach vorne.
    Texte und Positionen stehen in inhalte.js, Zeiten in index.html unter "Einstellungen". */
 (() => {
 const T = AFRAME.THREE;
@@ -114,6 +115,9 @@ AFRAME.registerComponent('follow-anchor', {
   }
 });
 
+const $ = id => document.getElementById(id);
+const hint = $('hint');
+
 // ---------- Blatt mit Zeichnung ----------
 // 01-tusche.png: Rot = Tusche, Grün = wann der Strich gezeichnet wird. 01-farbe.jpg: Papier mit Aquarell.
 const BLATT_H = 297 / 210;
@@ -147,6 +151,10 @@ void main() {
   gl_FragColor = vec4(c.rgb, min(1.0, c.a * 2.0) * smoothstep(vUv.x - 0.03, vUv.x + 0.03, uT * 1.06 - 0.03));
 }`;
 
+// Zettel mit Text: ganzes Bild, uT blendet ein
+const ZETTEL_FS = `varying vec2 vUv; uniform sampler2D uMap; uniform float uT;` + RAUSCHEN + `
+void main() { vec4 c = texture2D(uMap, lebendig(vUv)); gl_FragColor = vec4(c.rgb, c.a * uT); }`;
+
 const scene = document.getElementById('scene');
 const loader = new T.TextureLoader();
 const uBild = { value: 0 }, uWackeln = { value: WACKELN };
@@ -166,7 +174,7 @@ const mm = (x, y, z) => new T.Vector3((x - 105) / 210, (148.5 - y) / 210, z);
 function zeichen(name, x, y, breite, { z = 0.03, grad = 0, spiegeln = false } = {}) {
   const [w, h] = MASSE[name], b = breite / 210;
   const m = new T.Mesh(new T.PlaneGeometry(b, b * h / w), new T.ShaderMaterial({
-    uniforms: { uMap: { value: bild(name + '.png') }, uT: { value: 0 }, uBild, uWackeln: { value: WACKELN * 8 } },
+    uniforms: { uMap: { value: bild(name + '.png') }, uT: { value: 0 }, uBild, uWackeln: { value: WACKELN * 5 } },
     vertexShader: VS, fragmentShader: ZEICHEN_FS, transparent: true, depthWrite: false, side: T.DoubleSide }));
   m.position.copy(mm(x, y, z));
   m.rotation.z = grad * Math.PI / 180;
@@ -174,6 +182,26 @@ function zeichen(name, x, y, breite, { z = 0.03, grad = 0, spiegeln = false } = 
   m.renderOrder = 2;
   return m;
 }
+
+// ---------- Zettel mit den Texten, schweben über und unter dem Plakat ----------
+const ZETTEL_B = 0.6, ZETTEL_H = ZETTEL_B * 98 / 124;
+function zettel(name, platz) {
+  const m = new T.Mesh(new T.PlaneGeometry(ZETTEL_B, ZETTEL_H), new T.ShaderMaterial({
+    uniforms: { uMap: { value: bild(name + '.webp') }, uT: { value: 0 }, uBild, uWackeln: { value: WACKELN * 0.3 } },
+    vertexShader: VS, fragmentShader: ZETTEL_FS, transparent: true, depthWrite: false }));
+  const oben = platz < 2, links = platz % 2 === 0;
+  m.ruhe = { p: new T.Vector3(links ? -0.315 : 0.315, (oben ? 1 : -1) * (BLATT_H / 2 + 0.05 + ZETTEL_H / 2), 0.07),
+             rx: oben ? 0.14 : -0.14, rz: (links ? 1 : -1) * (oben ? 0.03 : -0.025), s: 1 };
+  m.vorne = { p: new T.Vector3(0, -0.04, 0.22), rx: 0, rz: 0, s: 1.55 };
+  m.jetzt = { p: new T.Vector3(), rx: 0, rz: 0, s: tiny };
+  m.renderOrder = 4;
+  return m;
+}
+function setze(m, von, nach, k) {
+  m.jetzt.p.lerpVectors(von.p, nach.p, k);
+  for (const e of ['rx', 'rz', 's']) m.jetzt[e] = lerp(von[e], nach[e], k);
+}
+const kopie = o => ({ p: o.p.clone(), rx: o.rx, rz: o.rz, s: o.s });
 
 // ---------- Station aufbauen ----------
 function buildStation(st, i) {
@@ -199,6 +227,10 @@ function buildStation(st, i) {
   blatt.renderOrder = 1;
   R.add(blatt);
 
+  // Die zwei oberen Zahlen bekommen die Zettel über dem Plakat, die unteren die darunter, links und rechts wie auf dem Blatt
+  const reihe = st.facts.map((f, k) => k).sort((a, b) => st.facts[a].zahl[2] - st.facts[b].zahl[2]);
+  const plaetze = [reihe.slice(0, 2), reihe.slice(2)].flatMap(r => r.sort((a, b) => st.facts[a].zahl[1] - st.facts[b].zahl[1]));
+
   const marken = st.facts.map((f, k) => {
     const [name, x, y] = f.zahl, [pn, px, py, pb, grad, spiegeln] = f.pfeil;
     const [w, h] = MASSE[name], breite = 17 * w / h;
@@ -212,27 +244,54 @@ function buildStation(st, i) {
       new T.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }));
     flaeche.position.copy(mm(x, y, 0.04));
     R.add(flaeche);
-    const m = { zahl, pfeil, kreis, bereit: false, offen: false };
-    flaeche.tipp = () => { if (m.bereit) antippen(m, f, name); };
-    taps.push(flaeche);
+    const z = zettel('notiz-' + (i + 1) + '-' + (k + 1), plaetze.indexOf(k));
+    R.add(z);
+    const m = { zahl, pfeil, kreis, z, k, bereit: false, offen: false, vorne: false, start: mm(x, y, 0.05) };
+    flaeche.tipp = z.tipp = () => { if (m.bereit) antippen(m); };
+    taps.push(flaeche, z);
     return m;
   });
   const t = m => m.material.uniforms.uT;
 
-  function antippen(m, f, name) {
+  // Zettel gross nach vorne holen oder zurücklegen
+  function bewege(m, vorne) {
+    if (m.vorne === vorne) return;
+    m.vorne = vorne;
+    m.z.renderOrder = vorne ? 6 : 5;
+    const von = kopie(m.z.jetzt), nach = vorne ? m.z.vorne : m.z.ruhe;
+    stopTweens(tag + 'z' + m.k);
+    tween(tag + 'z' + m.k, { dur: 650, ease: 'inOutCubic', update: k => setze(m.z, von, nach, k), done: () => { if (!vorne) m.z.renderOrder = 4; } });
+  }
+  function antippen(m) {
+    const auf = !m.vorne;
+    marken.forEach(o => { if (o !== m) bewege(o, false); });
+    bewege(m, auf);
+    hint.classList.add('hidden');
     if (!m.offen) {
       m.offen = true;
       tween(tag, { dur: 550, ease: 'inOutCubic', update: k => { t(m.kreis).value = k; } });
     }
-    zeigeNotiz(f, name);
   }
+  st.zurueck = () => marken.forEach(m => bewege(m, false));
+  tickers.push(s => {
+    if (!st.active) return;
+    marken.forEach(({ z, k }) => {   // Zettel schweben ganz leicht
+      const j = z.jetzt, ruhig = j.s > 1.2 ? 0.3 : 1;
+      z.position.copy(j.p); z.position.y += Math.sin(s * 1.3 + k * 1.7) * 0.006 * ruhig;
+      z.rotation.set(j.rx, 0, j.rz + Math.sin(s * 0.9 + k * 2.1) * 0.012 * ruhig);
+      z.scale.setScalar(j.s);
+    });
+  });
 
   st.root = root; st.tag = tag; st.taps = taps;
 
   st.reset = () => {
     stopTweens(tag);
     U.uPapier.value = U.uStrich.value = U.uAqua.value = 0;
-    marken.forEach(m => { m.bereit = m.offen = false; [m.zahl, m.pfeil, m.kreis].forEach(o => { t(o).value = 0; }); });
+    marken.forEach(m => {
+      m.bereit = m.offen = m.vorne = false; m.z.renderOrder = 4; m.z.jetzt.s = tiny;
+      [m.zahl, m.pfeil, m.kreis, m.z].forEach(o => { t(o).value = 0; });
+    });
   };
 
   st.intro = () => {
@@ -242,43 +301,32 @@ function buildStation(st, i) {
     lauf(TIMING.farbe, 'linear', U.uAqua);
     marken.forEach((m, k) => {
       const start = TIMING.zahlen[0] + k * TIMING.zahlen[1];
-      tween(tag, { delay: start, dur: 600, ease: 'linear', update: v => { t(m.zahl).value = v; }, done: () => { m.bereit = true; } });
+      tween(tag, { delay: start, dur: 600, ease: 'linear', update: v => { t(m.zahl).value = v; } });
       tween(tag, { delay: start + 350, dur: 500, ease: 'inOutCubic', update: v => { t(m.pfeil).value = v; } });
+      // der Zettel fliegt von der Zahl an seinen Platz
+      const von = { p: m.start, rx: 0, rz: 0, s: 0.1 };
+      tween(tag, { delay: start + 500, dur: 900, ease: 'outBack', update: (v, roh) => { setze(m.z, von, m.z.ruhe, v); t(m.z).value = clamp01(roh * 3); }, done: () => { m.bereit = true; } });
     });
   };
 }
 // Die Linien leben: sechsmal pro Sekunde liegt alles ein kleines bisschen anders, wie bei einem Zeichentrickfilm
 tickers.push(s => { uBild.value = Math.floor(s * 6) % 12; });
 
-// ---------- Notiz zu einer Zahl ----------
-const $ = id => document.getElementById(id);
-function zeigeNotiz(f, name) {
-  $('noteImg').src = 'zeichnungen/' + name + '.png';
-  $('noteImg').alt = f.big;
-  $('noteText').textContent = f.big + ' ' + f.text;
-  $('noteMore').textContent = f.more;
-  $('noteSrc').textContent = 'Quelle: ' + [f.src, f.moreSrc].filter((q, i, a) => q && a.indexOf(q) === i).join('; ');
-  $('note').classList.remove('hidden');
-  $('hint').classList.add('hidden');
-}
-const schliesseNotiz = () => $('note').classList.add('hidden');
-$('noteClose').addEventListener('click', schliesseNotiz);
-
 // ---------- Antippen ----------
 const strahl = new T.Raycaster(), punkt = new T.Vector2();
 window.addEventListener('click', e => {
   const st = STATIONS.find(s => s.active);
-  if (!st || !scene.canvas || e.target.closest('#note, #bar, #demoBar, .screen')) return;
+  if (!st || !scene.canvas || e.target.closest('#bar, #demoBar, .screen')) return;
   const r = scene.canvas.getBoundingClientRect();
   punkt.set((e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2);
   strahl.setFromCamera(punkt, scene.camera);
   strahl.far = Infinity;
   const treffer = strahl.intersectObjects(st.taps, false)[0];
-  if (treffer) treffer.object.tipp(); else schliesseNotiz();
+  if (treffer) treffer.object.tipp(); else st.zurueck();
 });
 
 // ---------- Ablauf ----------
-const bar = $('bar'), scanning = $('scanning'), hint = $('hint');
+const bar = $('bar'), scanning = $('scanning');
 let hintShown = false;
 
 function activate(st) {
@@ -287,11 +335,10 @@ function activate(st) {
   const follow = st.root.components['follow-anchor'];
   follow.snap = true; follow.active = true;
   st.root.setAttribute('visible', 'true');
-  schliesseNotiz();
   st.reset();
   st.intro();
   if (!hintShown) {
-    later('hint', TIMING.tipp, () => { if (st.active && $('note').classList.contains('hidden')) { hintShown = true; hint.classList.remove('hidden'); } });
+    later('hint', TIMING.tipp, () => { if (st.active) { hintShown = true; hint.classList.remove('hidden'); } });
     later('hint', TIMING.tipp + 4500, () => hint.classList.add('hidden'));
   }
 }
@@ -302,7 +349,6 @@ function deactivate(st) {
   stopTweens(st.tag); stopTweens('hint'); hint.classList.add('hidden');
   st.root.components['follow-anchor'].active = false;
   st.root.setAttribute('visible', 'false');
-  schliesseNotiz();
   updateUi();
 }
 
@@ -359,7 +405,7 @@ if (scene.hasLoaded) { wire(); warmup(); } else scene.addEventListener('loaded',
 
 // ---------- Testmodus ohne Kamera: index.html?demo ----------
 let demoIdx = -1, yaw = 0, pitch = 0, tYaw = 0, tPitch = 0;
-const demoPos = new T.Vector3(0, 0.12, innerWidth < innerHeight ? -1.6 : -1.75), demoQ = new T.Quaternion(), demoE = new T.Euler(), one = new T.Vector3(1, 1, 1);
+const demoPos = new T.Vector3(0, 0.06, innerWidth < innerHeight ? -1.95 : -1.8), demoQ = new T.Quaternion(), demoE = new T.Euler(), one = new T.Vector3(1, 1, 1);
 function showDemo(i) {
   STATIONS.forEach((st, j) => { if (j !== i) document.getElementById('anchor' + j).object3D.visible = false; });
   demoIdx = i;
